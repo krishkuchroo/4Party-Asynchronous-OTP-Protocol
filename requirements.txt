@@ -1,0 +1,32 @@
+# 4-Party OTP Protocol - Requirements
+# =====================================
+#
+# This project uses Python standard library only for core functionality.
+# No external dependencies are required for the protocol and testing code.
+#
+# Python version: 3.8 or higher recommended
+#
+# Standard library modules used:
+# - secrets (cryptographic random generation)
+# - time (timestamps)
+# - random (simulation randomness)
+# - statistics (statistical calculations)
+# - dataclasses (data structures)
+# - typing (type hints)
+# - collections (deque for network simulation)
+# - argparse (command line interface)
+# - sys (system exit codes)
+# - importlib (dynamic imports)
+#
+# =====================================
+# Optional dependencies for enhanced features:
+# =====================================
+
+# For PDF report generation (optional)
+# reportlab>=4.0.0
+
+# For enhanced statistical analysis (optional)
+# numpy>=1.24.0
+
+# For visualization of results (optional)
+# matplotlib>=3.7.0
