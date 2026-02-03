@@ -119,6 +119,8 @@ class Party:
             raise ValueError(f"party_id must be 0, 1, 2, or 3, got {party_id}")
         if n < 4:
             raise ValueError(f"n must be at least 4, got {n}")
+        if d < 0:
+            raise ValueError(f"d must be non-negative, got {d}")
         if d >= n // 2 - 1:
             raise ValueError(f"d must be < n/2 - 1 for full operability, got d={d}, n/2-1={n//2-1}")
 
@@ -431,6 +433,8 @@ class Protocol:
         """
         if n % 2 != 0:
             raise ValueError(f"n must be even, got {n}")
+        if d < 0:
+            raise ValueError(f"d must be non-negative, got {d}")
         if d >= n // 2 - 1:
             raise ValueError(f"d must be < n/2 - 1, got d={d}, n/2-1={n//2-1}")
 

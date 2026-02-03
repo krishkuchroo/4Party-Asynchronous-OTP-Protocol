@@ -492,8 +492,8 @@ python kuchroo-4-protocol.py --demo --pads 10000 --delay 50
 ### Parameter Constraints
 
 - `n` (pads): Must be even, minimum 4
-- `d` (delay): Must be less than n/2 - 1
-- Relationship: `d < n/2 - 1` ensures parties can at least send once
+- `d` (delay): Must be non-negative and less than n/2 - 1
+- Relationship: `0 <= d < n/2 - 1` ensures valid operation and that parties can send
 
 ### Understanding Output
 
