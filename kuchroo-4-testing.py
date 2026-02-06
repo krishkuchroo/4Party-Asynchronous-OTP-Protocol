@@ -1,10 +1,12 @@
 """
-Testing and Evaluation for 4-Party OTP Protocol
+Testing and Evaluation for m-Party OTP Protocol
 
-Implements scenarios S.1, S.2, S.4 as specified in project requirements:
+Implements scenarios as specified in project requirements:
 - S.1: Single randomly-chosen party sends repeatedly
 - S.2: Two randomly-chosen parties alternate randomly
-- S.4: All four parties, random selection each turn
+- S.m: All m parties, random selection each turn
+
+Supports any m where 2 ≤ m (generalized from original 4-party protocol).
 
 Author: Krish Kuchroo
 Course: Applied Cryptography Spring 2026
@@ -46,7 +48,7 @@ class SimulationResult:
     messages_per_party: Dict[int, int]
     security_verified: bool
     termination_reason: str
-    pads_used_per_pair: Tuple[int, int]
+    pads_used_per_group: List[int]  # Pads used per group (pairs or singletons)
 
 
 # =============================================================================
@@ -55,6 +57,31 @@ class SimulationResult:
 
 class ScenarioGenerator:
     """Generates message schedules for different test scenarios."""
+
+    @staticmethod
+    def _get_pads_per_group(protocol: Protocol) -> List[int]:
+        """Get pads used per group from protocol state."""
+        m = protocol.m
+        num_pairs = m // 2
+        has_singleton = (m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+
+        pads_per_group = []
+        for g in range(num_pairs):
+            # Pair: sum of both parties' used indices
+            p1 = g * 2
+            p2 = g * 2 + 1
+            pads_per_group.append(
+                len(protocol.parties[p1].used_indices) +
+                len(protocol.parties[p2].used_indices)
+            )
+
+        if has_singleton:
+            # Singleton: just their used indices
+            singleton_id = m - 1
+            pads_per_group.append(len(protocol.parties[singleton_id].used_indices))
+
+        return pads_per_group
 
     @staticmethod
     def scenario_s1(protocol: Protocol, verbose: bool = False) -> SimulationResult:
@@ -71,9 +98,10 @@ class ScenarioGenerator:
         Returns:
             SimulationResult with waste statistics
         """
-        active_party = random.randint(0, 3)
+        m = protocol.m
+        active_party = random.randint(0, m - 1)
         messages_sent = 0
-        messages_per_party = {0: 0, 1: 0, 2: 0, 3: 0}
+        messages_per_party = {i: 0 for i in range(m)}
 
         if verbose:
             print(f"  S.1: Party P{active_party} selected as sole sender")
@@ -104,10 +132,7 @@ class ScenarioGenerator:
             messages_per_party=messages_per_party,
             security_verified=protocol.verify_no_reuse(),
             termination_reason=termination,
-            pads_used_per_pair=(
-                len(protocol.parties[0].used_indices) + len(protocol.parties[1].used_indices),
-                len(protocol.parties[2].used_indices) + len(protocol.parties[3].used_indices)
-            )
+            pads_used_per_group=ScenarioGenerator._get_pads_per_group(protocol)
         )
 
     @staticmethod
@@ -126,9 +151,10 @@ class ScenarioGenerator:
         Returns:
             SimulationResult with waste statistics
         """
-        active_parties = random.sample(range(4), 2)
+        m = protocol.m
+        active_parties = random.sample(range(m), min(2, m))
         messages_sent = 0
-        messages_per_party = {0: 0, 1: 0, 2: 0, 3: 0}
+        messages_per_party = {i: 0 for i in range(m)}
 
         if verbose:
             print(f"  S.2: Parties P{active_parties[0]} and P{active_parties[1]} selected")
@@ -168,18 +194,15 @@ class ScenarioGenerator:
             messages_per_party=messages_per_party,
             security_verified=protocol.verify_no_reuse(),
             termination_reason=termination,
-            pads_used_per_pair=(
-                len(protocol.parties[0].used_indices) + len(protocol.parties[1].used_indices),
-                len(protocol.parties[2].used_indices) + len(protocol.parties[3].used_indices)
-            )
+            pads_used_per_group=ScenarioGenerator._get_pads_per_group(protocol)
         )
 
     @staticmethod
     def scenario_s4(protocol: Protocol, verbose: bool = False) -> SimulationResult:
         """
-        Scenario S.4: All four parties send, random selection each turn.
+        Scenario S.4/S.m: All m parties send, random selection each turn.
 
-        All four parties participate. Each turn, a random party is selected
+        All m parties participate. Each turn, a random party is selected
         from those who can send. Ends when all parties are truly exhausted
         (not just temporarily blocked by in-flight messages).
 
@@ -190,20 +213,21 @@ class ScenarioGenerator:
         Returns:
             SimulationResult with waste statistics
         """
+        m = protocol.m
         messages_sent = 0
-        messages_per_party = {0: 0, 1: 0, 2: 0, 3: 0}
+        messages_per_party = {i: 0 for i in range(m)}
 
         if verbose:
-            print(f"  S.4: All four parties participating")
+            print(f"  S.m: All {m} parties participating")
 
         while True:
             # Check which parties can send
-            sendable = [p for p in range(4) if protocol.parties[p].can_send()]
+            sendable = [p for p in range(m) if protocol.parties[p].can_send()]
 
             if sendable:
                 # Randomly pick from parties that CAN send
                 sender = random.choice(sendable)
-                plaintext = f"S4-Msg-{messages_sent}".encode().ljust(protocol.pad_length, b'\x00')
+                plaintext = f"Sm-Msg-{messages_sent}".encode().ljust(protocol.pad_length, b'\x00')
 
                 if protocol.send_message(sender, plaintext):
                     messages_sent += 1
@@ -231,11 +255,11 @@ class ScenarioGenerator:
             messages_per_party=messages_per_party,
             security_verified=protocol.verify_no_reuse(),
             termination_reason=termination,
-            pads_used_per_pair=(
-                len(protocol.parties[0].used_indices) + len(protocol.parties[1].used_indices),
-                len(protocol.parties[2].used_indices) + len(protocol.parties[3].used_indices)
-            )
+            pads_used_per_group=ScenarioGenerator._get_pads_per_group(protocol)
         )
+
+    # Alias for backward compatibility
+    scenario_sm = scenario_s4
 
 
 # =============================================================================
@@ -245,17 +269,19 @@ class ScenarioGenerator:
 class Evaluator:
     """Runs evaluations across multiple trials and collects statistics."""
 
-    def __init__(self, n: int, d: int, trials: int = 1000):
+    def __init__(self, n: int, d: int, m: int = 4, trials: int = 1000):
         """
         Initialize evaluator.
 
         Args:
             n: Number of pads
             d: Maximum undelivered messages
+            m: Number of parties (default 4)
             trials: Number of trials per scenario
         """
         self.n = n
         self.d = d
+        self.m = m
         self.trials = trials
 
     def run_scenario(self, scenario_name: str, verbose: bool = False) -> Dict:
@@ -263,7 +289,7 @@ class Evaluator:
         Run a scenario multiple times and collect statistics.
 
         Args:
-            scenario_name: "S.1", "S.2", or "S.4"
+            scenario_name: "S.1", "S.2", "S.4", or "S.m"
             verbose: Whether to print progress
 
         Returns:
@@ -275,14 +301,15 @@ class Evaluator:
         scenario_func = {
             "S.1": ScenarioGenerator.scenario_s1,
             "S.2": ScenarioGenerator.scenario_s2,
-            "S.4": ScenarioGenerator.scenario_s4
+            "S.4": ScenarioGenerator.scenario_s4,
+            "S.m": ScenarioGenerator.scenario_sm
         }[scenario_name]
 
         for trial in range(self.trials):
             if verbose and trial % 100 == 0:
                 print(f"    Trial {trial}/{self.trials}...")
 
-            protocol = Protocol(n=self.n, d=self.d)
+            protocol = Protocol(n=self.n, d=self.d, m=self.m)
             result = scenario_func(protocol, verbose=False)
             results.append(result.wasted_pads)
 
@@ -296,6 +323,7 @@ class Evaluator:
             "trials": self.trials,
             "n": self.n,
             "d": self.d,
+            "m": self.m,
             "average_waste": statistics.mean(results),
             "std_dev": statistics.stdev(results) if len(results) > 1 else 0,
             "min_waste": min(results),
@@ -310,31 +338,47 @@ class Evaluator:
         """
         Calculate theoretical worst-case waste for our protocol.
 
+        For m parties:
+        - num_pairs = m // 2
+        - has_singleton = (m % 2 == 1)
+        - Each pair can waste up to d at collision point
+        - Singletons use all their indices (no waste from safety margin)
+
         Args:
             scenario: Scenario name
 
         Returns:
             Maximum possible waste
         """
+        num_pairs = self.m // 2
+        has_singleton = (self.m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+        indices_per_group = self.n // total_groups
+
         if scenario == "S.1":
-            # Single party sends: uses n/2 - d pads from their pair
-            # Wastes d in their pair + entire other pair
-            return self.n // 2 + self.d
+            # Single party sends: uses their group's indices - d (if paired)
+            # Wastes d in their group + all other groups unused
+            if has_singleton:
+                # Worst case: sender is in a pair, wastes d + all other groups
+                return (total_groups - 1) * indices_per_group + self.d
+            else:
+                # All groups are pairs
+                return (total_groups - 1) * indices_per_group + self.d
         elif scenario == "S.2":
             # Two parties send
-            # Worst case: both from same pair, one uses all, other blocked
-            # Or: one from each pair, each uses n/2 - d
-            return self.n // 2 + self.d
-        else:  # S.4
-            # All four parties send
-            # Worst case: completely unbalanced within pairs
-            return 2 * self.d
+            # Worst case: both from same pair
+            return (total_groups - 1) * indices_per_group + self.d
+        else:  # S.4 / S.m
+            # All m parties send
+            # Worst case: each pair wastes d indices at collision point
+            # Singletons waste nothing (no safety margin needed)
+            return num_pairs * self.d
 
     def naive_protocol_waste(self, scenario: str) -> int:
         """
-        Calculate expected waste under naive n/4 split protocol.
+        Calculate expected waste under naive n/m split protocol.
 
-        In the naive protocol, each party gets exactly n/4 pads.
+        In the naive protocol, each party gets exactly n/m pads.
         This is a STATIC allocation - no sharing between parties.
 
         Args:
@@ -343,24 +387,26 @@ class Evaluator:
         Returns:
             Expected waste under naive protocol
         """
+        pads_per_party = self.n // self.m
+
         if scenario == "S.1":
-            # Only one party sends: that party uses n/4, other 3 parties' pads wasted
-            # Waste = 3 * n/4 = 75% of pads
-            return 3 * self.n // 4
+            # Only one party sends: that party uses n/m, other (m-1) parties' pads wasted
+            # Waste = (m-1) * n/m
+            return (self.m - 1) * pads_per_party
         elif scenario == "S.2":
-            # Two parties send: each uses n/4, other 2 parties' pads wasted
-            # Waste = 2 * n/4 = 50% of pads
-            return 2 * self.n // 4
-        else:  # S.4
-            # All four parties send: each party can use all their n/4 pads
+            # Two parties send: each uses n/m, other (m-2) parties' pads wasted
+            # Waste = (m-2) * n/m
+            return max(0, (self.m - 2) * pads_per_party)
+        else:  # S.4 / S.m
+            # All m parties send: each party can use all their n/m pads
             # Under ANY scheduling (random or adversarial), eventually all n pads get used
             # Waste = 0 (this is where naive protocol excels)
             #
-            # Note: Our protocol has 2d worst-case waste in S.4 due to safety margins,
-            # but we gain flexibility: in S.1 and S.2, parties can use MORE than n/4
-            # pads because they share within pairs. This is the fundamental trade-off:
+            # Note: Our protocol has (m/2)*d worst-case waste in S.m due to safety margins,
+            # but we gain flexibility: in S.1 and S.2, parties can use MORE than n/m
+            # pads because they share within groups. This is the fundamental trade-off:
             # - Naive: fixed allocation, 0 waste when all send, high waste when few send
-            # - Ours: dynamic sharing within pairs, small waste in all scenarios
+            # - Ours: dynamic sharing within groups, small waste in all scenarios
             return 0
 
     def run_all_scenarios(self, verbose: bool = True) -> List[Dict]:
@@ -374,9 +420,10 @@ class Evaluator:
             List of result dictionaries
         """
         results = []
-        for scenario in ["S.1", "S.2", "S.4"]:
+        # Use S.m instead of S.4 for the "all parties" scenario
+        for scenario in ["S.1", "S.2", "S.m"]:
             if verbose:
-                print(f"Running {scenario}...")
+                print(f"Running {scenario} with m={self.m}...")
             results.append(self.run_scenario(scenario, verbose=verbose))
         return results
 
@@ -385,7 +432,7 @@ class Evaluator:
         print("\n" + "=" * 70)
         print("PAIRED BIDIRECTIONAL PROTOCOL EVALUATION REPORT")
         print("=" * 70)
-        print(f"Parameters: n={self.n}, d={self.d}, m=4")
+        print(f"Parameters: n={self.n}, d={self.d}, m={self.m}")
         print(f"Trials per scenario: {self.trials}")
         print("=" * 70)
 
@@ -402,7 +449,7 @@ class Evaluator:
             print(f"  Security failures:      {r['security_failures']}")
 
         print("\n" + "=" * 70)
-        print("COMPARISON TO NAIVE PROTOCOL (n/4 split)")
+        print(f"COMPARISON TO NAIVE PROTOCOL (n/{self.m} split)")
         print("=" * 70)
         for r in results:
             naive = r['naive_waste']
@@ -419,7 +466,7 @@ class Evaluator:
         print("=" * 70)
         all_secure = all(r['security_failures'] == 0 for r in results)
         print(f"Security: {'PASSED - No pad reuse detected' if all_secure else 'FAILED - Pad reuse detected!'}")
-        print(f"Best scenario for our protocol: S.4 (all parties balanced)")
+        print(f"Best scenario for our protocol: S.m (all {self.m} parties balanced)")
         print(f"Worst scenario: S.1 (single party sends)")
         print("=" * 70 + "\n")
 
@@ -432,7 +479,7 @@ class SecurityVerifier:
     """Verifies security properties of the protocol."""
 
     @staticmethod
-    def verify_no_index_reuse(n: int, d: int, trials: int = 10000,
+    def verify_no_index_reuse(n: int, d: int, m: int = 4, trials: int = 10000,
                                verbose: bool = True) -> Tuple[bool, str]:
         """
         Exhaustively test that no index is ever reused.
@@ -440,6 +487,7 @@ class SecurityVerifier:
         Args:
             n: Number of pads
             d: Delay parameter
+            m: Number of parties
             trials: Number of random trials
             verbose: Whether to print progress
 
@@ -447,17 +495,17 @@ class SecurityVerifier:
             (passed, message)
         """
         if verbose:
-            print(f"Running security verification: {trials} trials...")
+            print(f"Running security verification: {trials} trials (m={m})...")
 
         for trial in range(trials):
             if verbose and trial % 1000 == 0 and trial > 0:
                 print(f"  Progress: {trial}/{trials} trials completed...")
 
-            protocol = Protocol(n=n, d=d)
+            protocol = Protocol(n=n, d=d, m=m)
 
             # Random message schedule with high variability
             for _ in range(n):  # Try to send up to n messages
-                sender = random.randint(0, 3)
+                sender = random.randint(0, m - 1)
                 if protocol.parties[sender].can_send():
                     protocol.send_message(sender, b"security test!!")
 
@@ -473,7 +521,7 @@ class SecurityVerifier:
         return True, f"Passed {trials} trials with no index reuse"
 
     @staticmethod
-    def verify_waste_bounds(n: int, d: int, trials: int = 1000,
+    def verify_waste_bounds(n: int, d: int, m: int = 4, trials: int = 1000,
                             verbose: bool = True) -> Tuple[bool, str]:
         """
         Verify that waste never exceeds theoretical bounds.
@@ -481,6 +529,7 @@ class SecurityVerifier:
         Args:
             n: Number of pads
             d: Delay parameter
+            m: Number of parties
             trials: Number of trials
             verbose: Whether to print progress
 
@@ -488,19 +537,25 @@ class SecurityVerifier:
             (passed, message)
         """
         if verbose:
-            print(f"Running waste bound verification: {trials} trials...")
+            print(f"Running waste bound verification: {trials} trials (m={m})...")
 
-        # Theoretical maximum waste: n/2 + d (single party scenario)
-        max_allowed = n // 2 + d + 10  # Small buffer for edge cases
+        # Calculate theoretical maximum waste for m parties
+        num_pairs = m // 2
+        has_singleton = (m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+        indices_per_group = n // total_groups
+
+        # Single party worst case: all other groups unused + d in their group
+        max_allowed = (total_groups - 1) * indices_per_group + d + 10
 
         for trial in range(trials):
             if verbose and trial % 200 == 0 and trial > 0:
                 print(f"  Progress: {trial}/{trials} trials completed...")
 
-            protocol = Protocol(n=n, d=d)
+            protocol = Protocol(n=n, d=d, m=m)
 
             # Worst-case schedule: single party sends
-            active = random.randint(0, 3)
+            active = random.randint(0, m - 1)
             while protocol.parties[active].can_send():
                 protocol.send_message(active, b"bound test!!!!!")
                 protocol.step(0.1)
@@ -514,14 +569,15 @@ class SecurityVerifier:
         return True, f"Passed {trials} trials, waste always <= {max_allowed}"
 
     @staticmethod
-    def verify_pair_isolation(n: int, d: int, trials: int = 1000,
+    def verify_group_isolation(n: int, d: int, m: int = 4, trials: int = 1000,
                                verbose: bool = True) -> Tuple[bool, str]:
         """
-        Verify that pairs A and B use completely disjoint index ranges.
+        Verify that groups (pairs/singletons) use completely disjoint index ranges.
 
         Args:
             n: Number of pads
             d: Delay parameter
+            m: Number of parties
             trials: Number of trials
             verbose: Whether to print progress
 
@@ -529,107 +585,88 @@ class SecurityVerifier:
             (passed, message)
         """
         if verbose:
-            print(f"Running pair isolation verification: {trials} trials...")
+            print(f"Running group isolation verification: {trials} trials (m={m})...")
 
-        pair_a_range = set(range(0, n // 2))
-        pair_b_range = set(range(n // 2, n))
+        # Compute group ranges
+        num_pairs = m // 2
+        has_singleton = (m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+        indices_per_group = n // total_groups
+
+        group_ranges = []
+        for g in range(total_groups):
+            start = g * indices_per_group
+            end = start + indices_per_group - 1 if g < total_groups - 1 else n - 1
+            group_ranges.append(set(range(start, end + 1)))
 
         for trial in range(trials):
-            protocol = Protocol(n=n, d=d)
+            protocol = Protocol(n=n, d=d, m=m)
 
             # Random sends
             for _ in range(n // 2):
-                sender = random.randint(0, 3)
+                sender = random.randint(0, m - 1)
                 if protocol.parties[sender].can_send():
                     protocol.send_message(sender, b"isolation test!")
                 protocol.step(0.1)
 
             protocol.network.flush()
 
-            # Check P0 and P1 only used pair A range
-            for i in [0, 1]:
-                for idx in protocol.parties[i].used_indices:
-                    if idx not in pair_a_range:
-                        return False, f"P{i} used index {idx} outside pair A range"
+            # Check each party uses only their group's range
+            for party_id in range(m):
+                party = protocol.parties[party_id]
+                group_id = party.group_id
+                allowed_range = group_ranges[group_id]
 
-            # Check P2 and P3 only used pair B range
-            for i in [2, 3]:
-                for idx in protocol.parties[i].used_indices:
-                    if idx not in pair_b_range:
-                        return False, f"P{i} used index {idx} outside pair B range"
+                for idx in party.used_indices:
+                    if idx not in allowed_range:
+                        return False, f"P{party_id} used index {idx} outside group {group_id} range"
 
-        return True, f"Passed {trials} trials, pairs correctly isolated"
+        return True, f"Passed {trials} trials, groups correctly isolated"
+
+    # Alias for backward compatibility
+    verify_pair_isolation = verify_group_isolation
 
     @staticmethod
-    def verify_adversarial_bounds(n: int, d: int, verbose: bool = True) -> Tuple[bool, Dict]:
+    def verify_adversarial_bounds(n: int, d: int, m: int = 4, verbose: bool = True) -> Tuple[bool, Dict]:
         """
         Test waste bounds under adversarial (worst-case) scheduling.
 
         This method tests specific adversarial schedules designed to maximize waste,
         then verifies the waste matches the theoretical bounds.
 
-        THEORETICAL WASTE BOUND ANALYSIS:
-        ================================
-
-        Let n = total pads, d = max in-flight messages.
-        Each pair shares n/2 indices. Forward party starts at 0, backward at n/2-1.
-
-        Safety condition: Forward can send if next_index < partner_last_known - d
-                         Backward can send if next_index > partner_last_known + d
-
-        SCENARIO S.1 (Single Sender):
-        - Worst case: P0 (forward) sends alone
-        - P0 starts at index 0, P1 at index n/2-1 (partner_last_known = n/2-1)
-        - P0 can send until next_index >= (n/2-1) - d = n/2 - d - 1
-        - P0 sends exactly n/2 - d - 1 messages (using indices 0 to n/2-d-2)
-        - Unused in pair A: d + 1 indices (from n/2-d-1 to n/2-1)
-        - Unused in pair B: n/2 indices (P2, P3 don't send)
-        - Total waste: (d + 1) + n/2 = n/2 + d + 1 ≈ n/2 + d
-
-        SCENARIO S.4 (All Four Senders):
-        - Worst case: Within each pair, parties "collide" at the midpoint
-        - Pair A: P0 sends from 0→, P1 sends from n/2-1←
-          - They meet around index n/4 (midpoint of pair's range)
-          - At collision, neither can advance without violating safety
-          - Gap of ~2d indices around meeting point is unusable
-        - Similarly for Pair B
-        - Total waste: ≈ 2d (d per pair)
-
-        WHY ACTUAL S.4 WASTE IS OFTEN LESS THAN 2d:
-        - The 2d bound assumes perfect collision at exact midpoint
-        - In practice, message delivery timing affects partner_last_known updates
-        - When messages deliver between sends, the safety window shifts
-        - This allows parties to "leapfrog" past the theoretical collision point
-        - Result: actual waste typically 60-90% of theoretical 2d maximum
-        - With d=10, expect 12-18 waste instead of exactly 20
-
-        OPTIMAL LOWER BOUND:
-        - d waste is unavoidable because the last sender must maintain
-          d-index separation from their partner (who might have d in-flight messages)
-        - Our protocol achieves 2d in worst case, 2x optimal
+        For m parties:
+        - num_pairs = m // 2
+        - has_singleton = (m % 2 == 1)
+        - Each pair can waste up to d at collision point
+        - Singletons don't waste from safety margins
 
         Args:
             n: Number of pads
             d: Delay parameter
+            m: Number of parties
             verbose: Whether to print detailed analysis
 
         Returns:
             (passed, results_dict) where results_dict contains detailed metrics
         """
         results = {}
+        num_pairs = m // 2
+        has_singleton = (m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+        indices_per_group = n // total_groups
 
         if verbose:
-            print("Running adversarial schedule analysis...")
+            print(f"Running adversarial schedule analysis (m={m})...")
             print("-" * 50)
 
         # ==========================
         # ADVERSARIAL S.1: Single sender maximizes waste
         # ==========================
-        protocol = Protocol(n=n, d=d)
+        protocol = Protocol(n=n, d=d, m=m)
 
         # P0 (forward party) sends until exhausted
         messages_sent = 0
-        test_msg = b"adversarial!".ljust(16, b'\x00')  # Exactly 16 bytes
+        test_msg = b"adversarial!".ljust(16, b'\x00')
         while protocol.parties[0].can_send():
             if protocol.send_message(0, test_msg):
                 messages_sent += 1
@@ -644,8 +681,9 @@ class SecurityVerifier:
         protocol.network.flush()
 
         s1_waste = protocol.get_wasted_pads()
-        s1_theoretical = n // 2 + d
-        s1_passed = s1_waste <= s1_theoretical + 2  # Small tolerance
+        # Theoretical: all other groups unused + d in sender's group
+        s1_theoretical = (total_groups - 1) * indices_per_group + d
+        s1_passed = s1_waste <= s1_theoretical + 2
 
         results["S.1_adversarial"] = {
             "waste": s1_waste,
@@ -662,27 +700,36 @@ class SecurityVerifier:
             print(f"  Status:            {'PASS' if s1_passed else 'FAIL'}")
 
         # ==========================
-        # ADVERSARIAL S.4: Collision schedule
+        # ADVERSARIAL S.m: Collision schedule
         # ==========================
-        protocol = Protocol(n=n, d=d)
+        protocol = Protocol(n=n, d=d, m=m)
 
         # Alternate between parties to force collision at midpoint
-        # Pair A: P0 and P1 alternate
-        # Pair B: P2 and P3 alternate
         messages_sent = 0
-        pair_a_order = [0, 1]
-        pair_b_order = [2, 3]
         round_count = 0
-        test_msg_s4 = b"adversarial!".ljust(16, b'\x00')  # Exactly 16 bytes
+        test_msg_sm = b"adversarial!".ljust(16, b'\x00')
+
+        # Build pair orders for alternating sends
+        pair_orders = []
+        for g in range(num_pairs):
+            pair_orders.append([g * 2, g * 2 + 1])
 
         while True:
             any_sent = False
 
-            # Alternate within pairs to force collision
-            for pair_order in [pair_a_order, pair_b_order]:
+            # Alternate within each pair to force collision
+            for pair_order in pair_orders:
                 sender = pair_order[round_count % 2]
                 if protocol.parties[sender].can_send():
-                    if protocol.send_message(sender, test_msg_s4):
+                    if protocol.send_message(sender, test_msg_sm):
+                        messages_sent += 1
+                        any_sent = True
+
+            # Singleton always tries to send (no partner to collide with)
+            if has_singleton:
+                singleton_id = m - 1
+                if protocol.parties[singleton_id].can_send():
+                    if protocol.send_message(singleton_id, test_msg_sm):
                         messages_sent += 1
                         any_sent = True
 
@@ -691,39 +738,33 @@ class SecurityVerifier:
 
             if not any_sent:
                 protocol.network.flush()
-                # Check if any can now send
-                sendable = [p for p in range(4) if protocol.parties[p].can_send()]
+                sendable = [p for p in range(m) if protocol.parties[p].can_send()]
                 if not sendable:
                     break
 
-        s4_waste = protocol.get_wasted_pads()
-        s4_theoretical = 2 * d
-        # S.4 actual waste is typically LESS than 2d because:
-        # - Message deliveries update partner_last_known mid-simulation
-        # - This allows parties to "leapfrog" past theoretical collision point
-        # - Expect actual waste to be 60-90% of theoretical maximum
-        s4_passed = s4_waste <= s4_theoretical + 4  # Tolerance for boundary effects
+        sm_waste = protocol.get_wasted_pads()
+        # Theoretical: each pair wastes d at collision, singletons waste nothing
+        sm_theoretical = num_pairs * d
+        sm_passed = sm_waste <= sm_theoretical + 4
 
-        results["S.4_adversarial"] = {
-            "waste": s4_waste,
-            "theoretical_max": s4_theoretical,
+        results["S.m_adversarial"] = {
+            "waste": sm_waste,
+            "theoretical_max": sm_theoretical,
             "messages_sent": messages_sent,
-            "passed": s4_passed
+            "passed": sm_passed
         }
 
         if verbose:
-            print(f"\nS.4 Adversarial (alternating collision):")
+            print(f"\nS.m Adversarial (alternating collision, m={m}):")
             print(f"  Messages sent:      {messages_sent}")
-            print(f"  Actual waste:       {s4_waste}")
-            print(f"  Theoretical bound:  {s4_theoretical} (2d)")
-            print(f"  Note: Actual < theoretical because message delivery")
-            print(f"        allows 'leapfrogging' past collision point")
-            print(f"  Status:            {'PASS' if s4_passed else 'FAIL'}")
+            print(f"  Actual waste:       {sm_waste}")
+            print(f"  Theoretical bound:  {sm_theoretical} ({num_pairs}*d)")
+            print(f"  Status:            {'PASS' if sm_passed else 'FAIL'}")
 
         # ==========================
         # Summary
         # ==========================
-        all_passed = s1_passed and s4_passed
+        all_passed = s1_passed and sm_passed
         results["all_passed"] = all_passed
 
         if verbose:
@@ -737,32 +778,37 @@ class SecurityVerifier:
 # Detailed Analysis Functions
 # =============================================================================
 
-def run_detailed_analysis(n: int, d: int, trials: int = 100) -> None:
+def run_detailed_analysis(n: int, d: int, m: int = 4, trials: int = 100) -> None:
     """Run detailed analysis with per-trial statistics."""
     print("\n" + "=" * 70)
-    print("DETAILED ANALYSIS")
+    print(f"DETAILED ANALYSIS (m={m})")
     print("=" * 70)
 
-    for scenario in ["S.1", "S.2", "S.4"]:
+    num_pairs = m // 2
+    has_singleton = (m % 2 == 1)
+    total_groups = num_pairs + (1 if has_singleton else 0)
+    indices_per_group = n // total_groups
+
+    for scenario in ["S.1", "S.2", "S.m"]:
         print(f"\n{scenario} Detailed Breakdown:")
         print("-" * 50)
 
         scenario_func = {
             "S.1": ScenarioGenerator.scenario_s1,
             "S.2": ScenarioGenerator.scenario_s2,
-            "S.4": ScenarioGenerator.scenario_s4
+            "S.m": ScenarioGenerator.scenario_sm
         }[scenario]
 
         waste_distribution = {}
-        pair_usage = []
+        group_usage = []
 
         for trial in range(trials):
-            protocol = Protocol(n=n, d=d)
+            protocol = Protocol(n=n, d=d, m=m)
             result = scenario_func(protocol, verbose=False)
 
             waste = result.wasted_pads
             waste_distribution[waste] = waste_distribution.get(waste, 0) + 1
-            pair_usage.append(result.pads_used_per_pair)
+            group_usage.append(result.pads_used_per_group)
 
         # Show distribution
         sorted_waste = sorted(waste_distribution.keys())
@@ -772,12 +818,16 @@ def run_detailed_analysis(n: int, d: int, trials: int = 100) -> None:
             pct = count / trials * 100
             print(f"    {w} pads wasted: {count} trials ({pct:.1f}%)")
 
-        # Pair usage analysis
-        avg_pair_a = sum(p[0] for p in pair_usage) / trials
-        avg_pair_b = sum(p[1] for p in pair_usage) / trials
-        print(f"\n  Average pads used per pair:")
-        print(f"    Pair A (P0,P1): {avg_pair_a:.1f} / {n//2}")
-        print(f"    Pair B (P2,P3): {avg_pair_b:.1f} / {n//2}")
+        # Group usage analysis
+        print(f"\n  Average pads used per group:")
+        for g in range(total_groups):
+            avg_usage = sum(p[g] for p in group_usage if g < len(p)) / trials
+            if g < num_pairs:
+                p1, p2 = g * 2, g * 2 + 1
+                print(f"    Group {g} (P{p1},P{p2}): {avg_usage:.1f} / {indices_per_group}")
+            else:
+                singleton_id = m - 1
+                print(f"    Group {g} (P{singleton_id} singleton): {avg_usage:.1f} / {indices_per_group}")
 
 
 # =============================================================================
@@ -786,12 +836,15 @@ def run_detailed_analysis(n: int, d: int, trials: int = 100) -> None:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="4-Party OTP Protocol Testing and Evaluation",
+        description="m-Party OTP Protocol Testing and Evaluation",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Run all test scenarios
+  # Run all test scenarios (default m=4)
   python kuchroo-4-testing.py --pads 1000 --delay 10 --trials 1000
+
+  # Run with 3 parties
+  python kuchroo-4-testing.py --parties 3 --pads 900 --delay 10
 
   # Run specific scenario
   python kuchroo-4-testing.py --scenario S.1 --trials 500
@@ -807,15 +860,20 @@ Examples:
 
   # Detailed analysis
   python kuchroo-4-testing.py --detailed --trials 100
+
+  # Test with 5 parties
+  python kuchroo-4-testing.py --parties 5 --verify-all
         """
     )
     parser.add_argument("--scenario", "-s", type=str, default="all",
-                        choices=["S.1", "S.2", "S.4", "all"],
-                        help="Scenario to run (default: all)")
+                        choices=["S.1", "S.2", "S.4", "S.m", "all"],
+                        help="Scenario to run (default: all). S.4 and S.m are equivalent.")
     parser.add_argument("--pads", "-n", type=int, default=1000,
-                        help="Number of pads (n), must be even (default: 1000)")
+                        help="Number of pads (n) (default: 1000)")
     parser.add_argument("--delay", "-d", type=int, default=10,
                         help="Max undelivered messages (d) (default: 10)")
+    parser.add_argument("--parties", "-m", type=int, default=4,
+                        help="Number of parties (m), must be >= 2 (default: 4)")
     parser.add_argument("--trials", "-t", type=int, default=1000,
                         help="Number of trials per scenario (default: 1000)")
     parser.add_argument("--verify-security", action="store_true",
@@ -823,7 +881,7 @@ Examples:
     parser.add_argument("--verify-bounds", action="store_true",
                         help="Run waste bound verification tests")
     parser.add_argument("--verify-isolation", action="store_true",
-                        help="Run pair isolation verification tests")
+                        help="Run group isolation verification tests")
     parser.add_argument("--verify-adversarial", action="store_true",
                         help="Run adversarial worst-case bound analysis")
     parser.add_argument("--verify-all", action="store_true",
@@ -835,12 +893,26 @@ Examples:
 
     args = parser.parse_args()
 
-    # Validate arguments
-    if args.pads % 2 != 0:
-        print(f"Error: --pads must be even, got {args.pads}")
+    # Validate parties
+    if args.parties < 2:
+        print(f"Error: --parties must be >= 2, got {args.parties}")
         sys.exit(1)
-    if args.delay >= args.pads // 2 - 1:
-        print(f"Error: --delay must be < pads/2 - 1 = {args.pads // 2 - 1}, got {args.delay}")
+
+    # Calculate group structure for validation
+    m = args.parties
+    num_pairs = m // 2
+    has_singleton = (m % 2 == 1)
+    total_groups = num_pairs + (1 if has_singleton else 0)
+
+    # Validate n is divisible by total groups
+    if args.pads % total_groups != 0:
+        print(f"Error: --pads ({args.pads}) must be divisible by number of groups ({total_groups})")
+        print(f"       For m={m}, there are {num_pairs} pairs + {1 if has_singleton else 0} singleton = {total_groups} groups")
+        sys.exit(1)
+
+    indices_per_group = args.pads // total_groups
+    if args.delay >= indices_per_group - 1:
+        print(f"Error: --delay must be < indices_per_group - 1 = {indices_per_group - 1}, got {args.delay}")
         sys.exit(1)
 
     verbose = not args.quiet
@@ -854,11 +926,11 @@ Examples:
 
     if args.verify_security:
         print("\n" + "=" * 70)
-        print("SECURITY VERIFICATION: No Index Reuse")
+        print(f"SECURITY VERIFICATION: No Index Reuse (m={args.parties})")
         print("=" * 70)
         verifier = SecurityVerifier()
         passed, msg = verifier.verify_no_index_reuse(
-            args.pads, args.delay, trials=args.trials, verbose=verbose
+            args.pads, args.delay, m=args.parties, trials=args.trials, verbose=verbose
         )
         status = "PASSED" if passed else "FAILED"
         print(f"\nResult: {status}")
@@ -869,11 +941,11 @@ Examples:
 
     if args.verify_bounds:
         print("\n" + "=" * 70)
-        print("WASTE BOUND VERIFICATION")
+        print(f"WASTE BOUND VERIFICATION (m={args.parties})")
         print("=" * 70)
         verifier = SecurityVerifier()
         passed, msg = verifier.verify_waste_bounds(
-            args.pads, args.delay, trials=args.trials, verbose=verbose
+            args.pads, args.delay, m=args.parties, trials=args.trials, verbose=verbose
         )
         status = "PASSED" if passed else "FAILED"
         print(f"\nResult: {status}")
@@ -884,11 +956,11 @@ Examples:
 
     if args.verify_isolation:
         print("\n" + "=" * 70)
-        print("PAIR ISOLATION VERIFICATION")
+        print(f"GROUP ISOLATION VERIFICATION (m={args.parties})")
         print("=" * 70)
         verifier = SecurityVerifier()
-        passed, msg = verifier.verify_pair_isolation(
-            args.pads, args.delay, trials=args.trials, verbose=verbose
+        passed, msg = verifier.verify_group_isolation(
+            args.pads, args.delay, m=args.parties, trials=args.trials, verbose=verbose
         )
         status = "PASSED" if passed else "FAILED"
         print(f"\nResult: {status}")
@@ -899,11 +971,11 @@ Examples:
 
     if args.verify_adversarial:
         print("\n" + "=" * 70)
-        print("ADVERSARIAL WASTE BOUND ANALYSIS")
+        print(f"ADVERSARIAL WASTE BOUND ANALYSIS (m={args.parties})")
         print("=" * 70)
         verifier = SecurityVerifier()
         passed, results = verifier.verify_adversarial_bounds(
-            args.pads, args.delay, verbose=verbose
+            args.pads, args.delay, m=args.parties, verbose=verbose
         )
         status = "PASSED" if passed else "FAILED"
         print(f"\nOverall Result: {status}")
@@ -919,18 +991,20 @@ Examples:
 
     # Run detailed analysis if requested
     if args.detailed:
-        run_detailed_analysis(args.pads, args.delay, args.trials)
+        run_detailed_analysis(args.pads, args.delay, m=args.parties, trials=args.trials)
 
     # Run scenario evaluation
     if not (args.verify_security or args.verify_bounds or args.verify_isolation) or args.scenario != "all":
-        evaluator = Evaluator(n=args.pads, d=args.delay, trials=args.trials)
+        evaluator = Evaluator(n=args.pads, d=args.delay, m=args.parties, trials=args.trials)
 
         if args.scenario == "all":
             results = evaluator.run_all_scenarios(verbose=verbose)
         else:
+            # Map S.4 to S.m for consistency
+            scenario = args.scenario if args.scenario != "S.4" else "S.m"
             if verbose:
-                print(f"Running scenario {args.scenario}...")
-            results = [evaluator.run_scenario(args.scenario, verbose=verbose)]
+                print(f"Running scenario {scenario} with m={args.parties}...")
+            results = [evaluator.run_scenario(scenario, verbose=verbose)]
 
         evaluator.print_report(results)
 

@@ -68,6 +68,100 @@ class Message:
     delivery_time: float = 0.0  # When this message should be delivered
 
 
+@dataclass
+class PartyConfig:
+    """Configuration for a single party in the m-party protocol."""
+    party_id: int
+    group_id: int           # Which pair/group this party belongs to
+    range_start: int        # Start of index range (inclusive)
+    range_end: int          # End of index range (inclusive)
+    is_forward: bool        # Direction of index movement
+    partner_id: Optional[int]  # Partner in same group (None for singleton)
+    is_singleton: bool      # True if this party has no partner
+
+
+def create_protocol_config(m: int, n: int) -> List[PartyConfig]:
+    """
+    Create party configurations for m parties sharing n pads.
+
+    Strategy:
+    - Even m: m/2 bidirectional pairs
+    - Odd m: (m-1)/2 pairs + 1 singleton
+
+    Each pair shares a range bidirectionally (forward + backward).
+    Singleton gets exclusive range (unidirectional, no partner).
+
+    Args:
+        m: Number of parties (must be >= 2)
+        n: Number of pads
+
+    Returns:
+        List of PartyConfig objects for each party
+    """
+    if m < 2:
+        raise ValueError(f"m must be >= 2, got {m}")
+
+    num_pairs = m // 2
+    has_singleton = (m % 2 == 1)
+    total_groups = num_pairs + (1 if has_singleton else 0)
+
+    # Calculate indices per group
+    # Each pair shares its indices; singleton gets exclusive range
+    indices_per_group = n // total_groups
+
+    configs = []
+    current_index = 0
+
+    # Configure bidirectional pairs
+    for pair_id in range(num_pairs):
+        pair_start = current_index
+        pair_end = current_index + indices_per_group - 1
+
+        # Forward party (even-numbered in pair)
+        forward_id = pair_id * 2
+        configs.append(PartyConfig(
+            party_id=forward_id,
+            group_id=pair_id,
+            range_start=pair_start,
+            range_end=pair_end,
+            is_forward=True,
+            partner_id=forward_id + 1,
+            is_singleton=False
+        ))
+
+        # Backward party (odd-numbered in pair)
+        backward_id = pair_id * 2 + 1
+        configs.append(PartyConfig(
+            party_id=backward_id,
+            group_id=pair_id,
+            range_start=pair_start,
+            range_end=pair_end,
+            is_forward=False,
+            partner_id=forward_id,
+            is_singleton=False
+        ))
+
+        current_index = pair_end + 1
+
+    # Configure singleton (if odd m)
+    if has_singleton:
+        singleton_id = m - 1
+        configs.append(PartyConfig(
+            party_id=singleton_id,
+            group_id=num_pairs,  # Singleton gets its own group
+            range_start=current_index,
+            range_end=n - 1,  # Gets remaining indices
+            is_forward=True,  # Singleton always moves forward
+            partner_id=None,
+            is_singleton=True
+        ))
+
+    # Sort by party_id for consistent ordering
+    configs.sort(key=lambda c: c.party_id)
+
+    return configs
+
+
 # =============================================================================
 # Utility Functions
 # =============================================================================
@@ -90,75 +184,88 @@ def generate_pads(n: int, pad_length: int) -> bytes:
 
 class Party:
     """
-    Represents a single party in the 4-party OTP protocol.
+    Represents a single party in the m-party OTP protocol.
 
     Each party maintains:
     - Their next pad index to use
-    - Their pair partner's last known index
+    - Their pair partner's last known index (if paired)
     - Direction of index movement (+1 or -1)
     - The shared pad sequence
 
-    Party assignments:
+    For m=4 (default):
     - P0: Pair A, Forward, range [0, n/2-1]
     - P1: Pair A, Backward, range [0, n/2-1]
     - P2: Pair B, Forward, range [n/2, n-1]
     - P3: Pair B, Backward, range [n/2, n-1]
+
+    For odd m, the last party is a singleton with no partner.
     """
 
-    def __init__(self, party_id: int, n: int, d: int, pads: bytes):
+    def __init__(self, config_or_id, n: int, d: int, pads: bytes):
         """
         Initialize a party.
 
         Args:
-            party_id: 0, 1, 2, or 3
+            config_or_id: Either a PartyConfig object or party_id (int) for backward compatibility
             n: Total number of pads
             d: Maximum undelivered messages (delay parameter)
             pads: Shared pad sequence (n * L bytes where L is pad length)
         """
-        if party_id not in (0, 1, 2, 3):
-            raise ValueError(f"party_id must be 0, 1, 2, or 3, got {party_id}")
-        if n < 4:
-            raise ValueError(f"n must be at least 4, got {n}")
         if d < 0:
             raise ValueError(f"d must be non-negative, got {d}")
-        if d >= n // 2 - 1:
-            raise ValueError(f"d must be < n/2 - 1 for full operability, got d={d}, n/2-1={n//2-1}")
 
-        self.id = party_id
         self.n = n
         self.d = d
         self.pads = pads
         self.pad_length = len(pads) // n
 
-        # Determine pair and direction
-        # Pair 0: P0 and P1; Pair 1: P2 and P3
-        self.pair = party_id // 2
-        # Even party IDs are forward, odd are backward
-        self.is_forward = (party_id % 2 == 0)
-        # Partner is the other party in the same pair
-        self.partner_id = party_id ^ 1  # XOR with 1 to toggle last bit
-
-        # Calculate index boundaries for this pair
-        if self.pair == 0:  # Pair A: indices [0, n/2-1]
-            self.range_start = 0
-            self.range_end = n // 2 - 1
-        else:  # Pair B: indices [n/2, n-1]
-            self.range_start = n // 2
-            self.range_end = n - 1
-
-        # Initialize next_index and partner_last_known based on direction
-        if self.is_forward:
-            # Forward party starts at beginning of range
-            self.next_index = self.range_start
-            # Assume partner (backward) hasn't used any pads yet
-            # Sentinel value: one past the end of the range
-            self.partner_last_known = self.range_end + 1
+        # Handle both config-based and legacy initialization
+        if isinstance(config_or_id, PartyConfig):
+            config = config_or_id
+            self.id = config.party_id
+            self.group_id = config.group_id
+            self.is_forward = config.is_forward
+            self.partner_id = config.partner_id
+            self.is_singleton = config.is_singleton
+            self.range_start = config.range_start
+            self.range_end = config.range_end
+            # Keep 'pair' as alias for backward compatibility
+            self.pair = config.group_id
         else:
-            # Backward party starts at end of range
+            # Legacy initialization (m=4 only)
+            party_id = config_or_id
+            if party_id not in (0, 1, 2, 3):
+                raise ValueError(f"party_id must be 0, 1, 2, or 3, got {party_id}")
+            if n < 4:
+                raise ValueError(f"n must be at least 4, got {n}")
+            if d >= n // 2 - 1:
+                raise ValueError(f"d must be < n/2 - 1 for full operability, got d={d}, n/2-1={n//2-1}")
+
+            self.id = party_id
+            self.pair = party_id // 2
+            self.group_id = self.pair
+            self.is_forward = (party_id % 2 == 0)
+            self.partner_id = party_id ^ 1
+            self.is_singleton = False
+
+            if self.pair == 0:
+                self.range_start = 0
+                self.range_end = n // 2 - 1
+            else:
+                self.range_start = n // 2
+                self.range_end = n - 1
+
+        # Initialize next_index and partner_last_known based on singleton/direction
+        if self.is_singleton:
+            # Singleton: starts at beginning, no partner tracking needed
+            self.next_index = self.range_start
+            self.partner_last_known = None
+        elif self.is_forward:
+            self.next_index = self.range_start
+            self.partner_last_known = self.range_end + 1  # Sentinel
+        else:
             self.next_index = self.range_end
-            # Assume partner (forward) hasn't used any pads yet
-            # Sentinel value: one before the start of the range
-            self.partner_last_known = self.range_start - 1
+            self.partner_last_known = self.range_start - 1  # Sentinel
 
         # Tracking for statistics and verification
         self.messages_sent = 0
@@ -169,22 +276,32 @@ class Party:
         """
         Check if this party can securely send a message.
 
-        Safety conditions:
+        For paired parties:
         - Forward party: next_index < partner_last_known - d
         - Backward party: next_index > partner_last_known + d
 
-        The safety margin d accounts for up to d messages that may be
-        in-flight from our partner that we haven't received yet.
+        For singleton parties:
+        - Can send until range is exhausted (no safety margin needed)
 
         Returns:
             True if safety condition is satisfied, False otherwise
         """
+        # Check range boundaries first
         if self.is_forward:
-            # Forward: ensure we haven't caught up to partner (within d)
-            # We need at least d+1 indices between us and partner's known position
+            if self.next_index > self.range_end:
+                return False
+        else:
+            if self.next_index < self.range_start:
+                return False
+
+        # Singleton: no partner constraint, just range check (done above)
+        if self.is_singleton:
+            return True
+
+        # Paired party: check safety margin from partner
+        if self.is_forward:
             return self.next_index < self.partner_last_known - self.d
         else:
-            # Backward: ensure we haven't caught up to partner (within d)
             return self.next_index > self.partner_last_known + self.d
 
     def send(self, plaintext: bytes) -> Optional[Message]:
@@ -250,8 +367,10 @@ class Party:
 
         self.messages_received += 1
 
-        # Update partner state ONLY if message is from pair partner
-        if message.sender_id == self.partner_id:
+        # Update partner state ONLY if:
+        # 1. Not a singleton (has a partner)
+        # 2. Message is from our partner
+        if not self.is_singleton and message.sender_id == self.partner_id:
             if self.is_forward:
                 # I'm forward, my partner (backward) uses decreasing indices
                 # Track the LOWEST index they've used
@@ -272,11 +391,17 @@ class Party:
         Returns:
             Number of remaining sendable messages (lower bound)
         """
+        # Singleton: remaining indices in range
+        if self.is_singleton:
+            if self.is_forward:
+                return max(0, self.range_end - self.next_index + 1)
+            else:
+                return max(0, self.next_index - self.range_start + 1)
+
+        # Paired party: account for safety margin
         if self.is_forward:
-            # Forward party can send until next_index >= partner_last_known - d
             remaining = self.partner_last_known - self.d - self.next_index
         else:
-            # Backward party can send until next_index <= partner_last_known + d
             remaining = self.next_index - self.partner_last_known - self.d
 
         return max(0, remaining)
@@ -285,9 +410,13 @@ class Party:
         """Get current party state for debugging/statistics."""
         return {
             "id": self.id,
-            "pair": self.pair,
+            "group_id": self.group_id,
+            "pair": self.pair,  # Backward compatibility alias
             "is_forward": self.is_forward,
+            "is_singleton": self.is_singleton,
             "partner_id": self.partner_id,
+            "range_start": self.range_start,
+            "range_end": self.range_end,
             "next_index": self.next_index,
             "partner_last_known": self.partner_last_known,
             "messages_sent": self.messages_sent,
@@ -417,38 +546,66 @@ class Network:
 
 class Protocol:
     """
-    Orchestrates the 4-party OTP communication protocol.
+    Orchestrates the m-party OTP communication protocol.
+
+    Supports any number of parties m where 2 <= m < n/d.
+    - Even m: Uses m/2 bidirectional pairs
+    - Odd m: Uses (m-1)/2 pairs + 1 singleton
 
     Provides high-level interface for running simulations and tests.
     """
 
-    def __init__(self, n: int, d: int, pad_length: int = 16):
+    def __init__(self, n: int, d: int, m: int = 4, pad_length: int = 16):
         """
         Initialize the protocol.
 
         Args:
-            n: Number of pads in shared sequence (must be even)
+            n: Number of pads in shared sequence
             d: Maximum undelivered messages
+            m: Number of parties (default 4 for backward compatibility)
             pad_length: Length of each pad in bytes (default 16)
         """
-        if n % 2 != 0:
-            raise ValueError(f"n must be even, got {n}")
+        # Validate m
+        if m < 2:
+            raise ValueError(f"m must be >= 2, got {m}")
         if d < 0:
             raise ValueError(f"d must be non-negative, got {d}")
-        if d >= n // 2 - 1:
-            raise ValueError(f"d must be < n/2 - 1, got d={d}, n/2-1={n//2-1}")
+
+        # Calculate number of groups
+        num_pairs = m // 2
+        has_singleton = (m % 2 == 1)
+        total_groups = num_pairs + (1 if has_singleton else 0)
+
+        # Validate n is sufficient for the number of groups
+        if n < total_groups * 2:
+            raise ValueError(f"n must be >= {total_groups * 2} for m={m} parties, got {n}")
+
+        # Validate d constraint: d must be less than (range_size - 1) for bidirectional operation
+        # Original m=4 constraint: d < n/2 - 1 where n/2 is indices per pair
+        indices_per_group = n // total_groups
+        if num_pairs > 0 and d >= indices_per_group - 1:
+            raise ValueError(
+                f"d must be < n/{total_groups} - 1 = {indices_per_group - 1} for m={m}, got d={d}"
+            )
 
         self.n = n
         self.d = d
+        self.m = m
         self.pad_length = pad_length
-        self.m = 4  # Number of parties
+
+        # Store configuration info
+        self.num_pairs = num_pairs
+        self.has_singleton = has_singleton
 
         # Generate shared pad sequence
         self.pads = generate_pads(n, pad_length)
 
-        # Initialize parties
+        # Create party configurations
+        self._party_configs = create_protocol_config(m, n)
+
+        # Initialize parties from configurations
         self.parties = [
-            Party(i, n, d, self.pads) for i in range(4)
+            Party(config, n, d, self.pads) for config in self._party_configs
         ]
 
         # Initialize network
@@ -462,14 +619,14 @@ class Protocol:
         Have a party send a message.
 
         Args:
-            sender_id: Which party is sending (0-3)
+            sender_id: Which party is sending (0 to m-1)
             plaintext: Message content
 
         Returns:
             True if message was sent, False if party cannot send
         """
-        if sender_id < 0 or sender_id > 3:
-            raise ValueError(f"sender_id must be 0-3, got {sender_id}")
+        if sender_id < 0 or sender_id >= self.m:
+            raise ValueError(f"sender_id must be 0-{self.m-1}, got {sender_id}")
 
         party = self.parties[sender_id]
 
@@ -552,26 +709,62 @@ class Protocol:
         total_sent = sum(p.messages_sent for p in self.parties)
         total_received = sum(p.messages_received for p in self.parties)
 
-        # Calculate waste per pair
-        pair_a_used = len(self.parties[0].used_indices) + len(self.parties[1].used_indices)
-        pair_b_used = len(self.parties[2].used_indices) + len(self.parties[3].used_indices)
+        # Calculate usage per group (generalized for any m)
+        group_stats = {}
+        for party in self.parties:
+            gid = party.group_id
+            if gid not in group_stats:
+                group_stats[gid] = {
+                    'used': 0,
+                    'range_start': party.range_start,
+                    'range_end': party.range_end,
+                    'range_size': party.range_end - party.range_start + 1,
+                    'parties': [],
+                    'is_singleton': party.is_singleton
+                }
+            group_stats[gid]['used'] += len(party.used_indices)
+            group_stats[gid]['parties'].append(party.id)
 
-        return {
+        # Build group summary list
+        group_summary = []
+        for gid in sorted(group_stats.keys()):
+            g = group_stats[gid]
+            group_summary.append({
+                'group_id': gid,
+                'parties': g['parties'],
+                'is_singleton': g['is_singleton'],
+                'pads_used': g['used'],
+                'range_size': g['range_size'],
+                'waste': g['range_size'] - g['used']
+            })
+
+        # Backward compatibility: include pair_a/pair_b stats if m=4
+        result = {
             "n": self.n,
             "d": self.d,
             "m": self.m,
+            "num_pairs": self.num_pairs,
+            "has_singleton": self.has_singleton,
             "total_messages_sent": total_sent,
             "total_messages_received": total_received,
             "total_pads_used": len(self._global_used_indices),
             "wasted_pads": self.get_wasted_pads(),
             "security_verified": self.verify_no_reuse(),
-            "pair_a_pads_used": pair_a_used,
-            "pair_b_pads_used": pair_b_used,
-            "pair_a_waste": self.n // 2 - pair_a_used,
-            "pair_b_waste": self.n // 2 - pair_b_used,
+            "group_stats": group_summary,
             "network_stats": self.network.get_statistics(),
             "party_stats": party_stats
         }
+
+        # Add backward-compatible pair stats for m=4
+        if self.m == 4:
+            pair_a_used = len(self.parties[0].used_indices) + len(self.parties[1].used_indices)
+            pair_b_used = len(self.parties[2].used_indices) + len(self.parties[3].used_indices)
+            result["pair_a_pads_used"] = pair_a_used
+            result["pair_b_pads_used"] = pair_b_used
+            result["pair_a_waste"] = self.n // 2 - pair_a_used
+            result["pair_b_waste"] = self.n // 2 - pair_b_used
+
+        return result
 
     def any_can_send(self) -> bool:
         """Check if any party can still send."""
@@ -586,33 +779,38 @@ class Protocol:
 # Command-Line Interface
 # =============================================================================
 
-def run_demo(n: int = 1000, d: int = 10):
+def run_demo(n: int = 1000, d: int = 10, m: int = 4):
     """Run a simple demonstration of the protocol."""
     print(f"\n{'='*60}")
-    print("4-PARTY OTP PROTOCOL DEMONSTRATION")
+    print(f"{m}-PARTY OTP PROTOCOL DEMONSTRATION")
     print(f"{'='*60}")
-    print(f"Parameters: n={n}, d={d}, m=4")
+    print(f"Parameters: n={n}, d={d}, m={m}")
     print(f"Pad length: 16 bytes")
     print(f"{'='*60}\n")
 
     # Initialize protocol
-    protocol = Protocol(n=n, d=d)
+    protocol = Protocol(n=n, d=d, m=m)
 
     print("Party Configuration:")
     print("-" * 40)
     for party in protocol.parties:
-        direction = "Forward" if party.is_forward else "Backward"
-        print(f"  P{party.id}: Pair {chr(65 + party.pair)}, {direction}, "
-              f"range [{party.range_start}, {party.range_end}]")
+        if party.is_singleton:
+            role = "Singleton"
+            partner_str = "no partner"
+        else:
+            role = "Forward" if party.is_forward else "Backward"
+            partner_str = f"partner P{party.partner_id}"
+        print(f"  P{party.id}: Group {party.group_id}, {role}, "
+              f"range [{party.range_start}, {party.range_end}], {partner_str}")
     print()
 
     # Demo: simulate several rounds of messaging
-    print("Simulation: Random messaging for 50 rounds")
+    print(f"Simulation: Random messaging for 50 rounds")
     print("-" * 40)
 
     for round_num in range(50):
         # Pick a random party to try to send
-        sender_id = random.randint(0, 3)
+        sender_id = random.randint(0, m - 1)
         party = protocol.parties[sender_id]
 
         if party.can_send():
@@ -637,15 +835,23 @@ def run_demo(n: int = 1000, d: int = 10):
     print(f"  Total messages sent: {stats['total_messages_sent']}")
     print(f"  Total pads used: {stats['total_pads_used']}")
     print(f"  Wasted pads: {stats['wasted_pads']}")
-    print(f"  Pair A pads used: {stats['pair_a_pads_used']} / {n//2}")
-    print(f"  Pair B pads used: {stats['pair_b_pads_used']} / {n//2}")
-    print(f"  Security verified: {stats['security_verified']}")
+
+    # Print group stats
+    print(f"\n  Group Statistics:")
+    for g in stats['group_stats']:
+        group_type = "singleton" if g['is_singleton'] else "pair"
+        parties_str = ", ".join(f"P{p}" for p in g['parties'])
+        print(f"    Group {g['group_id']} ({group_type}): {parties_str}")
+        print(f"      Pads used: {g['pads_used']} / {g['range_size']}, waste: {g['waste']}")
+
+    print(f"\n  Security verified: {stats['security_verified']}")
     print()
 
     print("Per-Party Statistics:")
     print("-" * 40)
     for ps in stats['party_stats']:
-        print(f"  P{ps['id']}: sent={ps['messages_sent']}, "
+        singleton_str = " (singleton)" if ps['is_singleton'] else ""
+        print(f"  P{ps['id']}{singleton_str}: sent={ps['messages_sent']}, "
               f"remaining_capacity={ps['remaining_capacity']}, "
               f"can_send={ps['can_send']}")
 
@@ -660,36 +866,50 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="4-Party OTP Protocol Demonstration",
+        description="m-Party OTP Protocol Demonstration",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
   python kuchroo-4-protocol.py --demo
   python kuchroo-4-protocol.py --demo --pads 1000 --delay 10
+  python kuchroo-4-protocol.py --demo --parties 3 --pads 99 --delay 5
+  python kuchroo-4-protocol.py --demo --parties 5 --pads 100 --delay 5
   python kuchroo-4-protocol.py --pads 500 --delay 5
         """
     )
     parser.add_argument("--pads", "-n", type=int, default=1000,
-                        help="Number of pads (n), must be even (default: 1000)")
+                        help="Number of pads (n) (default: 1000)")
     parser.add_argument("--delay", "-d", type=int, default=10,
                         help="Max undelivered messages (d) (default: 10)")
+    parser.add_argument("--parties", "-m", type=int, default=4,
+                        help="Number of parties (m), must be >= 2 (default: 4)")
     parser.add_argument("--demo", action="store_true",
                         help="Run interactive demo")
 
     args = parser.parse_args()
 
     # Validate arguments
-    if args.pads % 2 != 0:
-        print(f"Error: --pads must be even, got {args.pads}")
+    if args.parties < 2:
+        print(f"Error: --parties must be >= 2, got {args.parties}")
         exit(1)
-    if args.delay >= args.pads // 2 - 1:
-        print(f"Error: --delay must be < pads/2 - 1 = {args.pads // 2 - 1}, got {args.delay}")
+
+    num_pairs = args.parties // 2
+    has_singleton = args.parties % 2 == 1
+    total_groups = num_pairs + (1 if has_singleton else 0)
+
+    if args.pads < total_groups * 2:
+        print(f"Error: --pads must be >= {total_groups * 2} for {args.parties} parties, got {args.pads}")
+        exit(1)
+
+    indices_per_group = args.pads // total_groups
+    if num_pairs > 0 and args.delay >= indices_per_group - 1:
+        print(f"Error: --delay must be < {indices_per_group - 1} for m={args.parties}, got {args.delay}")
         exit(1)
 
     if args.demo:
-        run_demo(n=args.pads, d=args.delay)
+        run_demo(n=args.pads, d=args.delay, m=args.parties)
     else:
         # Just show configuration
-        print(f"Protocol initialized with n={args.pads}, d={args.delay}")
+        print(f"Protocol initialized with n={args.pads}, d={args.delay}, m={args.parties}")
         print("Use --demo flag to run demonstration")
         print("Or import this module and use Protocol class directly")
